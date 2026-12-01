@@ -319,7 +319,7 @@ class S3FrontendProvisioner(BaseProvisioner):
             "IDENTITY_POOL_ID": env.identity_pool_id,
             "APPSYNC_ENDPOINT": env.appsync_graphql_url,
             "APPSYNC_API_KEY": env.appsync_api_key,
-            "CLOUDFRONT_URI": env.cloudfront_url or "https://d1i0z2k8umbb0n.cloudfront.net",
+            "CLOUDFRONT_URI": env.cloudfront_url or "https://d34lhh9be61lrg.cloudfront.net",
             "ORG_ID": org_id,
             "REGION": self.target_region,
             "ENCRYPT_KEY": "9f2d4a7c3b1e5f8a6c0d9e743f12b6a8e4c5d7f9a0b3c2d1e6f8a7c9b0d4e3f",
