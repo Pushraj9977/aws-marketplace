@@ -81,11 +81,11 @@ class CognitoProvisioner(BaseProvisioner):
     @retry(max_attempts=3, delay_seconds=3.0)
     def _create_pool(self, idp: object, pool_name: str, env: EnvironmentModel) -> str:
         # SES ARN for production email sending (avoids Cognito default 50/day limit)
+        ses_from_email = os.environ.get("SES_FROM_EMAIL", "act1@alliancecaretech.com")
         ses_source_arn = os.environ.get(
             "SES_SOURCE_ARN",
-            "arn:aws:ses:eu-central-1:215116348101:identity/act1@alliancecaretech.com",
+            f"arn:aws:ses:{self.target_region}:{self.account_id}:identity/{ses_from_email}",
         )
-        ses_from_email = os.environ.get("SES_FROM_EMAIL", "act1@alliancecaretech.com")
 
         resp = idp.create_user_pool(  # type: ignore[attr-defined]
             PoolName=pool_name,

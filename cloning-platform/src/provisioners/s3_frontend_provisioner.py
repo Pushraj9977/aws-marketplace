@@ -10,6 +10,7 @@ automatic — no ACM setup required).
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 
@@ -251,10 +252,29 @@ class S3FrontendProvisioner(BaseProvisioner):
         )
         self.logger.info("S3 static website hosting enabled", extra={"bucket": bucket_name})
 
+    def _resolve_base_assets_bucket(self, s3: object) -> str:
+        """Find the regional Assess base-assets bucket, falling back to eu-central-1."""
+        candidates = [
+            os.environ.get("ASSESS_BASE_ASSETS_BUCKET", "").strip(),
+            f"catalyst-assess-base-assets-{self.target_region}-{self.account_id}",
+            f"catalyst-assess-base-assets-{self.target_region}",
+            BASE_ASSETS_BUCKET,
+        ]
+        for bucket in candidates:
+            if not bucket:
+                continue
+            try:
+                s3.head_bucket(Bucket=bucket)  # type: ignore[attr-defined]
+                return bucket
+            except Exception:
+                continue
+        return BASE_ASSETS_BUCKET
+
     def _copy_base_assets(self, s3: object, dest_bucket: str) -> None:
         """Copy every object from the base-assets bucket to the tenant bucket."""
+        source_bucket = self._resolve_base_assets_bucket(s3)
         paginator = s3.get_paginator("list_objects_v2")  # type: ignore[attr-defined]
-        pages = paginator.paginate(Bucket=BASE_ASSETS_BUCKET)
+        pages = paginator.paginate(Bucket=source_bucket)
         copied = 0
         for page in pages:
             for obj in page.get("Contents", []):
@@ -263,14 +283,14 @@ class S3FrontendProvisioner(BaseProvisioner):
                 if key == "config.js":
                     continue
                 s3.copy_object(  # type: ignore[attr-defined]
-                    CopySource={"Bucket": BASE_ASSETS_BUCKET, "Key": key},
+                    CopySource={"Bucket": source_bucket, "Key": key},
                     Bucket=dest_bucket,
                     Key=key,
                 )
                 copied += 1
         self.logger.info(
             "Base assets copied to tenant bucket",
-            extra={"bucket": dest_bucket, "files_copied": copied},
+            extra={"source_bucket": source_bucket, "bucket": dest_bucket, "files_copied": copied},
         )
 
     def _upload_config(self, s3: object, bucket_name: str, config_js: str) -> None:
@@ -319,7 +339,7 @@ class S3FrontendProvisioner(BaseProvisioner):
             "IDENTITY_POOL_ID": env.identity_pool_id,
             "APPSYNC_ENDPOINT": env.appsync_graphql_url,
             "APPSYNC_API_KEY": env.appsync_api_key,
-            "CLOUDFRONT_URI": env.cloudfront_url or "https://d34lhh9be61lrg.cloudfront.net",
+            "CLOUDFRONT_URI": self.get_media_cdn_url(env),
             "ORG_ID": org_id,
             "REGION": self.target_region,
             "ENCRYPT_KEY": "9f2d4a7c3b1e5f8a6c0d9e743f12b6a8e4c5d7f9a0b3c2d1e6f8a7c9b0d4e3f",

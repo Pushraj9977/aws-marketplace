@@ -3,6 +3,7 @@ base.py — Abstract BaseProvisioner using Template Method pattern.
 """
 from __future__ import annotations
 
+import os
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -62,6 +63,29 @@ class BaseProvisioner(ABC):
     def get_client(self, service: str) -> Any:
         """Deprecated: Return a boto3 client for the given AWS service in the target region."""
         return self.get_target_client(service)
+
+    def get_media_cdn_url(self, env: EnvironmentModel) -> str:
+        """
+        Resolve the regional media CloudFront URL in priority order:
+        1. env.cloudfront_url (if explicitly set)
+        2. MEDIA_CDN_URL environment variable
+        3. SSM Parameter /catalyst/media-cloudfront-url in target_region
+        4. Legacy eu-central-1 shared CDN fallback
+        """
+        if env.cloudfront_url:
+            return env.cloudfront_url
+        env_cdn = os.environ.get("MEDIA_CDN_URL", "").strip()
+        if env_cdn:
+            return env_cdn
+        try:
+            ssm = self.get_target_client("ssm")
+            resp = ssm.get_parameter(Name="/catalyst/media-cloudfront-url")
+            val = resp.get("Parameter", {}).get("Value", "").strip()
+            if val:
+                return val
+        except Exception:
+            pass
+        return "https://d34lhh9be61lrg.cloudfront.net"
 
     def provision(self, env: EnvironmentModel) -> ResourceRecord:
         """

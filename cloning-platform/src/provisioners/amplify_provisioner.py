@@ -77,7 +77,7 @@ class AmplifyProvisioner(BaseProvisioner):
 
     def _build_env_vars(self, env: EnvironmentModel) -> dict[str, str]:
         s3_bucket = f"healthy-aging-buckets-test-{self.account_id}-{self.target_region}-an"
-        cdn_url = "https://d34lhh9be61lrg.cloudfront.net"
+        cdn_url = self.get_media_cdn_url(env)
         vars_: dict[str, str] = {
             "ENV_NAME": env.target_env_name,
             "USER_POOL_ID": env.user_pool_id,

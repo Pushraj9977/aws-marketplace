@@ -173,7 +173,7 @@ class LambdaProvisioner(BaseProvisioner):
             "VALID_API_KEY": valid_api_key,
             # Cognito / Frontend identifiers
             "NEXT_PUBLIC_USER_POOL_ID": env.user_pool_id,
-            "NEXT_PUBLIC_CDN_URL": "https://d34lhh9be61lrg.cloudfront.net",
+            "NEXT_PUBLIC_CDN_URL": self.get_media_cdn_url(env),
             # Build S3 bucket name dynamically so it always points to THIS account
             "NEXT_PUBLIC_S3Bucket": s3_bucket,
             "S3_BUCKET": s3_bucket,
@@ -188,6 +188,7 @@ class LambdaProvisioner(BaseProvisioner):
             "NEXT_PUBLIC_Users_Table": "CatEncounter_Users_Table",
             "CatEncounter_Membership_Table": "catEncounter_Membership_Table",
             "CatEncounter_StaffTable": "catEncounter_StaffTable",
+            "NEXT_PUBLIC_StaffTable": "catEncounter_StaffTable",
             "Thought_Table": "Thought_Table",
             "Picture_Table": "Picture_Table",
             "CatEncounter_Event_Table": "catEncounter_Event_Table",

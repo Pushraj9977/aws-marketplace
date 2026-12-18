@@ -53,7 +53,15 @@ class SecretsProvisioner(BaseProvisioner):
         """Fetch the source secret string, or generate a new one if not found."""
         try:
             resp = sm.get_secret_value(SecretId=secret_name)  # type: ignore[attr-defined]
-            return resp.get("SecretString", "")
+            val = resp.get("SecretString", "")
+            # Strip '$' to prevent shell / Next.js build-time $VAR expansion in NEXT_PUBLIC_API_KEY
+            if "$" in val:
+                self.logger.warning(
+                    "Stripping '$' from source secret to prevent Next.js env expansion",
+                    extra={"source": secret_name},
+                )
+                val = val.replace("$", "")
+            return val
         except Exception:
             import secrets as _secrets
             self.logger.warning(
