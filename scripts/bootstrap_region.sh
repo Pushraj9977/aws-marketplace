@@ -350,7 +350,7 @@ sam deploy \
   --capabilities CAPABILITY_IAM \
   --no-confirm-changeset \
   --no-fail-on-empty-changeset \
-  --parameter-overrides "SubscriberTableStreamArn=\"${STREAM_ARN}\""
+  --parameter-overrides "SubscriberTableStreamArn=\"${STREAM_ARN}\"" "AmplifyAppId=\"${AMPLIFY_APP_ID}\""
 
 echo "============================================================"
 echo " Bootstrap & Deploy Complete for $TARGET_REGION ($STACK_NAME)"
