@@ -7,6 +7,10 @@ Parameters:
     Type: String
     Description: ARN of the DynamoDB Stream for the MarketplaceSubscribers table
     Default: "arn:aws:dynamodb:eu-central-1:215116348101:table/MarketplaceSubscribers/stream/2026-09-17T12:07:23.318"
+  SesFromEmail:
+    Type: String
+    Description: Verified SES sender for Cognito and welcome emails in this region
+    Default: "act1@alliancecaretech.com"
   AmplifyAppId:
     Type: String
     Description: Regional Catalyst-HealthyAging Amplify app ID (empty = config default)
@@ -23,6 +27,9 @@ Globals:
         SUBSCRIBERS_TABLE: MarketplaceSubscribers
         STATE_TABLE: !Ref EnvironmentStateTable
         AMPLIFY_APP_ID: !Ref AmplifyAppId
+        SES_FROM_EMAIL: !Ref SesFromEmail
+        SES_SENDER_EMAIL: !Ref SesFromEmail
+        SES_SOURCE_ARN: !Sub "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/${SesFromEmail}"
   Api:
     Cors:
       AllowMethods: "'OPTIONS,POST'"
@@ -248,9 +255,6 @@ Resources:
     Properties:
       CodeUri: .
       Handler: src.handlers.report_generator.handler
-      Environment:
-        Variables:
-          SES_SENDER_EMAIL: "act1@alliancecaretech.com"
       Policies:
         - AdministratorAccess
         - Statement:
