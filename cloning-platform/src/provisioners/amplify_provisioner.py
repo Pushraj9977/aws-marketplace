@@ -94,6 +94,15 @@ class AmplifyProvisioner(BaseProvisioner):
             "S3_BUCKET": s3_bucket,
             "STORAGE_BUCKET": s3_bucket,
         }
+        # Staff portal reads table names at build time; point them at this tenant's tables
+        for var, base in (
+            ("NEXT_PUBLIC_Users_Table", "CatEncounter_Users_Table"),
+            ("NEXT_PUBLIC_Membership_Table", "catEncounter_Membership_Table"),
+            ("NEXT_PUBLIC_StaffTable", "catEncounter_StaffTable"),
+            ("NEXT_PUBLIC_CheckIn_Table", "CheckIn_Table"),
+            ("NEXT_PUBLIC_StaffCheckIn_Table", "StaffCheckIn_Table"),
+        ):
+            vars_[var] = env.dynamodb_table_names.get(base, base)
         # Inject all API URLs
         for fn_name, url in env.api_urls.items():
             key = f"NEXT_PUBLIC_{fn_name.upper().replace('-', '_')}_URL"

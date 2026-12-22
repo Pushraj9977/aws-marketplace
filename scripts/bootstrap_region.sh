@@ -277,6 +277,9 @@ else
     TGT_DEF="${TGT_DEF//$SRC_LAM_ARN/$TGT_LAM_ARN}"
   done
 
+  # Pass the execution input (incl. tenant table names from bhaSession) to the saveData task
+  TGT_DEF=$(echo "$TGT_DEF" | jq -c '.States.CheckDataStatus.Parameters["input.$"]="$$.Execution.Input"')
+
   aws stepfunctions create-state-machine \
     --name "save-bha-result" \
     --definition "$TGT_DEF" \

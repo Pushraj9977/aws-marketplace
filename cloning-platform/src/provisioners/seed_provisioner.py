@@ -1,5 +1,5 @@
 """
-seed_provisioner.py — Seeds the shared DynamoDB database with the initial tenant configuration and admin user.
+seed_provisioner.py — Seeds a tenant's own tables with its org config and admin user.
 """
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from ..common.models import EnvironmentModel, ResourceRecord
 from .base import BaseProvisioner
 
 class SeedProvisioner(BaseProvisioner):
-    """Injects initial tenant data into the shared database tables."""
+    """Injects initial tenant data into the tenant's own tables."""
 
     resource_type = ResourceType.SEED_DATA
 
@@ -26,7 +26,8 @@ class SeedProvisioner(BaseProvisioner):
         DEFAULT_LOGO = "https://alliancecaretech-public-resources.s3.amazonaws.com/Engage/act_banner_Group3.svg"
 
         # 1. Seed Organization Configuration
-        config_table_name = "Catalyst_CompConfig"
+        tables = env.dynamodb_table_names
+        config_table_name = tables.get("Catalyst_CompConfig", "Catalyst_CompConfig")
         self.logger.info("Seeding Organization Config", extra={"table": config_table_name})
         try:
             ddb.put_item(
@@ -101,7 +102,7 @@ class SeedProvisioner(BaseProvisioner):
             raise e
 
         # 2. Seed Admin Staff
-        staff_table_name = "catEncounter_StaffTable"
+        staff_table_name = tables.get("catEncounter_StaffTable", "catEncounter_StaffTable")
         self.logger.info("Seeding Admin Staff", extra={"table": staff_table_name})
         try:
             ddb.put_item(
@@ -121,7 +122,7 @@ class SeedProvisioner(BaseProvisioner):
             raise e
 
         # 3. Seed initial Thought of the Day to prevent "data is undefined" runtime errors
-        self._seed_thought_of_day(ddb, org_id)
+        self._seed_thought_of_day(ddb, org_id, tables.get("Thought_Table", "Thought_Table"))
 
         return ResourceRecord(
             resource_type=self.resource_type,
@@ -131,9 +132,8 @@ class SeedProvisioner(BaseProvisioner):
             metadata={"seeded": True, "org_id": org_id, "admin": admin_email},
         )
 
-    def _seed_thought_of_day(self, ddb: object, org_id: str) -> None:
+    def _seed_thought_of_day(self, ddb: object, org_id: str, thought_table: str) -> None:
         """Seed an initial Thought of the Day so the widget never returns undefined."""
-        thought_table = "Thought_Table"
         # serialNumber is the primary key of Thought_Table; use a deterministic value
         serial = f"thought-{org_id}"
         try:

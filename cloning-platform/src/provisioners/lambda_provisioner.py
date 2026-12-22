@@ -146,11 +146,6 @@ class LambdaProvisioner(BaseProvisioner):
         except Exception:
             base_vars = {}
 
-        # Build the DynamoDB table names for this tenant environment.
-        # Convention: source table names have the source env name replaced with target.
-        # For the initial release, tables are shared (same name) but injected via env var
-        # so future per-tenant tables can be created by the DynamoDB provisioner and
-        # inserted into env.dynamodb_table_names without changing this code.
         # Resolve the VALID_API_KEY from Secrets Manager (created by SecretsProvisioner)
         valid_api_key = self._get_secret_api_key(env)
 
@@ -182,7 +177,7 @@ class LambdaProvisioner(BaseProvisioner):
             # BHA Scan Step Function
             "SAVE_BHA_RESULT_STATE_MACHINE_ARN": f"arn:aws:states:{self.target_region}:{self.account_id}:stateMachine:save-bha-result",
             "STEP_FUNCTION_REGION": self.target_region,
-            # DynamoDB table names — shared across all environments (per audio update)
+            # DynamoDB table names (base names, remapped to tenant tables below)
             "CatEncounter_Users_Table": "CatEncounter_Users_Table",
             "TableName": "CatEncounter_Users_Table",
             "NEXT_PUBLIC_Users_Table": "CatEncounter_Users_Table",
@@ -201,7 +196,7 @@ class LambdaProvisioner(BaseProvisioner):
             "CatEncounter_RecommendedEvent": "CatEncounter_RecommendedEvent",
             "catEncourageStaffAssignments": "catEncourageStaffAssignments",
             "Catalyst_CompConfig": "Catalyst_CompConfig",
-            # backendApi reads Engage_CompConfig for org config lookups — map it to the shared table
+            # backendApi reads Engage_CompConfig for org config lookups
             "Engage_CompConfig": "Catalyst_CompConfig",
             # Uppercase env var keys — read by backendApi via process.env.MEMBER_ASSESSMENTS
             "MEMBER_ASSESSMENTS": "memberAssessments",
@@ -210,14 +205,22 @@ class LambdaProvisioner(BaseProvisioner):
             "memberAssessments": "memberAssessments",
             "memberPlans": "memberPlans",
             "FeelingMeter": "FeelingMeter",
-            # Heart Rhythm tables (not tenant-specific — shared)
+            # Heart Rhythm tables
             "HeartRhythm_User_Table": "HeartRhythm_User_Table",
             "HeartRhythm_Prescriptions_Table": "HeartRhythm_Prescriptions_Table",
             "HeartRhythm_Results_Table": "HeartRhythm_Results_Table",
             "Heart_Rhythm_Transaction_Log": "Heart_Rhythm_Transaction_Log",
             "HeartRhythm_Prescriptions_History_Table": "HeartRhythm_Prescriptions_History_Table",
+            "CatalystEngageContactUstable": "CatalystEngageContactUstable",
         }
+        # Point every table variable at this tenant's dedicated copy
+        # (created by DynamoDBProvisioner); unknown names stay unchanged.
+        tables = env.dynamodb_table_names
+        overrides = {k: tables.get(v, v) for k, v in overrides.items()}
         merged = merge_env_vars(base_vars, overrides)
+        # Also remap table variables inherited from the base Lambda under other names
+        # (e.g. catEncounter_StaffTable), so no variable is left pointing at a shared table.
+        merged = {k: tables.get(v, v) if isinstance(v, str) else v for k, v in merged.items()}
 
         lam.update_function_configuration(  # type: ignore[attr-defined]
             FunctionName=target_name,
