@@ -47,3 +47,8 @@ sam-tmp/
 **/.coverage
 **/__pycache__/
 
+
+# Environment snapshots (contain secrets)
+cloning-platform/*_state.json
+cloning-platform/all_envs.json
+cloning-platform/amplify-function-env-vars.json
