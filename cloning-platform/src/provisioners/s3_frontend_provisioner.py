@@ -155,13 +155,16 @@ class S3FrontendProvisioner(BaseProvisioner):
                     },
                     # SPA routing: send all errors back to index.html
                     "CustomErrorResponses": {
-                        "Quantity": 1,
-                        "Items": [{
-                            "ErrorCode": 403,
-                            "ResponseCode": "200",
-                            "ResponsePagePath": "/index.html",
-                            "ErrorCachingMinTTL": 10,
-                        }],
+                        "Quantity": 2,
+                        "Items": [
+                            {
+                                "ErrorCode": code,
+                                "ResponseCode": "200",
+                                "ResponsePagePath": "/index.html",
+                                "ErrorCachingMinTTL": 10,
+                            }
+                            for code in (403, 404)
+                        ],
                     },
                     "PriceClass": "PriceClass_100",  # US + Europe + Asia — cheapest tier
                     "HttpVersion": "http2",
