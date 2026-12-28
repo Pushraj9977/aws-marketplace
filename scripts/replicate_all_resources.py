@@ -3,7 +3,8 @@
 replicate_all_resources.py — Comprehensive cross-region replicator from eu-central-1 to eu-west-1.
 Complete Parity Engine:
 1. All 46 DynamoDB Tables & Complete Schemas (KeySchema, GSIs, LSIs)
-2. Master / Reference Table Data Migration (CompConfig, Thought_Table, FeelingMeter, etc.)
+2. Reference rows only. Rows owned by an organization stay in their region (data residency)
+   unless that organization is named with --base-org.
 3. Cognito User Pool, Schema, App Client, AND Identity Pool (Federated Identities)
 4. AppSync GraphQL API (Schema SDL, DataSources, Pipeline Functions, and Resolvers)
 5. Base Application Lambda Functions (Code packages, environment variables, handlers)
@@ -16,10 +17,49 @@ import sys
 import tempfile
 import time
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 import boto3
 from botocore.exceptions import ClientError
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cloning-platform"))
+from src.common.base_resources import ENV_TAG, is_base_function, select_base_api  # noqa: E402
+from src.common.constants import TENANT_TABLES  # noqa: E402
+
+BASE_ENV = "dev"
+BASE_FUNCTIONS = {
+    f"{base}-{BASE_ENV}"
+    for base in (
+        "backendApi", "staffApi", "engageapi", "bhaSession", "webhook",
+        "firebaseTrigger", "membershipScheduler",
+    )
+}
+
+# Lookup tables: rows with no organization are shared reference data.
+LOOKUP_TABLES = ["FeelingMeter", "Thought_Table"]
+# Customer tables: rows are copied only if they belong to an approved base organization.
+CUSTOMER_TABLES = [
+    "Catalyst_CompConfig", "catEncounter_Membership_Table", "SecureDataConnectFacilities",
+]
+ORG_ATTRIBUTES = ("organizationId", "organizationName", "organization_id", "orgId")
+
+
+def is_tenant_table(table_name: str) -> bool:
+    """True for a tenant's own copy of a base table (<tenant>-<base table>)."""
+    return table_name.endswith(tuple(f"-{base}" for base in TENANT_TABLES))
+
+
+def is_base_row(table: str, item: dict[str, Any], base_orgs: set[str]) -> bool:
+    """Decide whether a low-level DynamoDB item may be copied to another region."""
+    owners = {
+        value for attr in ORG_ATTRIBUTES
+        if attr in item for value in item[attr].values() if isinstance(value, str) and value
+    }
+    if owners:
+        return owners <= base_orgs
+    return table in LOOKUP_TABLES
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -30,7 +70,10 @@ logger = logging.getLogger("FullRegionReplicator")
 
 
 class FullRegionReplicator:
-    def __init__(self, source_region: str = "eu-central-1", target_region: str = "eu-west-1"):
+    def __init__(self, source_region: str = "eu-central-1", target_region: str = "eu-west-1",
+                 base_orgs: set[str] | None = None):
+        self.base_orgs = base_orgs or set()
+        self.failures: list[str] = []
         self.source_region = source_region
         self.target_region = target_region
         self.session = boto3.Session()
@@ -52,6 +95,22 @@ class FullRegionReplicator:
         self.source_apigw = self.session.client("apigateway", region_name=source_region)
         self.target_apigw = self.session.client("apigateway", region_name=target_region)
 
+    def _fail(self, message: str) -> None:
+        """Log a failure and remember it, so the run exits non-zero at the end."""
+        logger.error(message)
+        self.failures.append(message)
+
+    @staticmethod
+    def _list_all(method: Any, key: str, **kwargs: Any) -> list[dict[str, Any]]:
+        """Collect every page of an AppSync list_* call."""
+        items: list[dict[str, Any]] = []
+        while True:
+            page = method(maxResults=25, **kwargs)
+            items.extend(page.get(key, []))
+            if not page.get("nextToken"):
+                return items
+            kwargs["nextToken"] = page["nextToken"]
+
     # =========================================================================
     # 1. DYNAMODB REPLICATION (All Tables, Schemas & Reference Data)
     # =========================================================================
@@ -60,7 +119,7 @@ class FullRegionReplicator:
         paginator = self.source_ddb.get_paginator("list_tables")
         source_tables = []
         for page in paginator.paginate():
-            source_tables.extend(page.get("TableNames", []))
+            source_tables.extend(t for t in page.get("TableNames", []) if not is_tenant_table(t))
 
         logger.info(f"Found {len(source_tables)} DynamoDB tables in source region.")
 
@@ -105,38 +164,46 @@ class FullRegionReplicator:
                 logger.info(f"Creating table '{table_name}' in {self.target_region}...")
                 self.target_ddb.create_table(**create_params)
             except ClientError as e:
-                logger.error(f"Failed to create table '{table_name}': {e}")
+                self._fail(f"Failed to create table '{table_name}': {e}")
 
         logger.info("Waiting for tables to become ACTIVE...")
         for table_name in source_tables:
             try:
                 waiter = self.target_ddb.get_waiter("table_exists")
                 waiter.wait(TableName=table_name, WaiterConfig={"Delay": 3, "MaxAttempts": 20})
-            except Exception:
-                pass
-        logger.info("✔ All DynamoDB tables are ACTIVE.")
+            except Exception as e:
+                self._fail(f"Table '{table_name}' did not become ACTIVE: {e}")
+        logger.info("Finished waiting for DynamoDB tables.")
 
     def copy_reference_table_data(self):
-        """Copies critical seed/reference data from source tables into target tables."""
+        """Copies approved base rows only. Existing target rows are never overwritten."""
         logger.info("=== [2/6] Copying Master / Reference Data for Lookup Tables ===")
-        ref_tables = [
-            "Catalyst_CompConfig",
-            "FeelingMeter",
-            "Thought_Table",
-            "catEncounter_Membership_Table",
-            "SecureDataConnectFacilities",
-        ]
-        for tbl in ref_tables:
+        for tbl in LOOKUP_TABLES + CUSTOMER_TABLES:
             try:
                 logger.info(f"Scanning and migrating reference rows for '{tbl}'...")
-                items = self.source_ddb.scan(TableName=tbl).get("Items", [])
-                if not items:
-                    continue
-                for item in items:
-                    self.target_ddb.put_item(TableName=tbl, Item=item)
-                logger.info(f"✔ Migrated {len(items)} reference items into '{tbl}'")
+                key_schema = self.source_ddb.describe_table(TableName=tbl)["Table"]["KeySchema"]
+                hash_key = next(k["AttributeName"] for k in key_schema if k["KeyType"] == "HASH")
+                copied = existing = skipped = 0
+                for page in self.source_ddb.get_paginator("scan").paginate(TableName=tbl):
+                    for item in page.get("Items", []):
+                        if not is_base_row(tbl, item, self.base_orgs):
+                            skipped += 1
+                            continue
+                        try:
+                            self.target_ddb.put_item(
+                                TableName=tbl, Item=item,
+                                ConditionExpression="attribute_not_exists(#k)",
+                                ExpressionAttributeNames={"#k": hash_key},
+                            )
+                            copied += 1
+                        except self.target_ddb.exceptions.ConditionalCheckFailedException:
+                            existing += 1
+                logger.info(
+                    f"'{tbl}': copied {copied}, already present {existing}, "
+                    f"not copied (not approved base data) {skipped}"
+                )
             except Exception as e:
-                logger.warning(f"Could not copy rows for '{tbl}': {e}")
+                self._fail(f"Could not copy rows for '{tbl}': {e}")
 
     # =========================================================================
     # 3. COGNITO USER POOL & IDENTITY POOL (Full Auth Parity)
@@ -149,7 +216,7 @@ class FullRegionReplicator:
             dev_pool = pools[0]
 
         if not dev_pool:
-            logger.warning("No source Cognito user pool found to replicate.")
+            self._fail("No source Cognito user pool found to replicate.")
             return None, None, None
 
         source_pool_id = dev_pool["Id"]
@@ -217,20 +284,20 @@ class FullRegionReplicator:
     # =========================================================================
     def replicate_appsync_complete(self, user_pool_id: str | None = None) -> str | None:
         logger.info(f"=== [4/6] Replicating AppSync GraphQL API (Schema, Resolvers, DataSources) ===")
-        apis = self.source_appsync.list_graphql_apis(maxResults=25).get("graphqlApis", [])
-        source_api = next((a for a in apis if "dev" in a["name"].lower() or "act" in a["name"].lower()), None)
-        if not source_api and apis:
-            source_api = apis[0]
-
+        source_api = select_base_api(
+            self._list_all(self.source_appsync.list_graphql_apis, "graphqlApis"), BASE_ENV
+        )
         if not source_api:
-            logger.warning("No source AppSync API found.")
+            self._fail("No source AppSync API found.")
             return None
 
         source_api_id = source_api["apiId"]
         target_name = source_api["name"]
 
-        target_apis = self.target_appsync.list_graphql_apis(maxResults=25).get("graphqlApis", [])
-        existing = next((a for a in target_apis if a["name"] == target_name), None)
+        target_apis = self._list_all(self.target_appsync.list_graphql_apis, "graphqlApis")
+        existing = select_base_api(target_apis, BASE_ENV) or next(
+            (a for a in target_apis if a["name"] == target_name), None
+        )
         
         if existing:
             target_api_id = existing["apiId"]
@@ -239,6 +306,7 @@ class FullRegionReplicator:
             create_args: dict[str, Any] = {
                 "name": target_name,
                 "authenticationType": source_api["authenticationType"],
+                "tags": {ENV_TAG: BASE_ENV},
             }
             if "userPoolConfig" in source_api and user_pool_id:
                 up_config = dict(source_api["userPoolConfig"])
@@ -255,14 +323,22 @@ class FullRegionReplicator:
             self.target_appsync.start_schema_creation(apiId=target_api_id, definition=schema_sdl)
             while True:
                 status = self.target_appsync.get_schema_creation_status(apiId=target_api_id)["status"]
+                if status == "FAILED":
+                    self._fail(f"AppSync schema creation failed for '{target_name}'")
                 if status in ["SUCCESS", "FAILED"]:
                     break
                 time.sleep(2)
 
         # 2. Clone Data Sources (with region swapping in ARNs)
         logger.info("Cloning AppSync Data Sources...")
-        ds_res = self.source_appsync.list_data_sources(apiId=source_api_id)
-        for ds in ds_res.get("dataSources", []):
+        target_sources = {
+            d["name"] for d in self._list_all(
+                self.target_appsync.list_data_sources, "dataSources", apiId=target_api_id)
+        }
+        for ds in self._list_all(
+                self.source_appsync.list_data_sources, "dataSources", apiId=source_api_id):
+            if ds["name"] in target_sources:
+                continue
             try:
                 ds_args: dict[str, Any] = {
                     "apiId": target_api_id,
@@ -281,36 +357,62 @@ class FullRegionReplicator:
                     ds_args["lambdaConfig"] = cfg
 
                 self.target_appsync.create_data_source(**ds_args)
-            except ClientError:
-                pass
+            except ClientError as e:
+                self._fail(f"AppSync data source '{ds['name']}': {e}")
 
         # 3. Clone Functions
         logger.info("Cloning AppSync Functions...")
         func_mapping = {}
-        for fn in self.source_appsync.list_functions(apiId=source_api_id).get("functions", []):
+        target_functions = {
+            f["name"]: f["functionId"] for f in self._list_all(
+                self.target_appsync.list_functions, "functions", apiId=target_api_id)
+        }
+        for fn in self._list_all(
+                self.source_appsync.list_functions, "functions", apiId=source_api_id):
+            if fn["name"] in target_functions:
+                func_mapping[fn["functionId"]] = target_functions[fn["name"]]
+                continue
             try:
                 fn_args = {
                     "apiId": target_api_id,
                     "name": fn["name"],
                     "dataSourceName": fn["dataSourceName"],
-                    "functionVersion": fn["functionVersion"],
                 }
+                for field in ("functionVersion", "runtime", "code"):
+                    if field in fn:
+                        fn_args[field] = fn[field]
                 if "requestMappingTemplate" in fn:
                     fn_args["requestMappingTemplate"] = fn["requestMappingTemplate"]
                 if "responseMappingTemplate" in fn:
                     fn_args["responseMappingTemplate"] = fn["responseMappingTemplate"]
                 new_fn = self.target_appsync.create_function(**fn_args)["functionConfiguration"]
                 func_mapping[fn["functionId"]] = new_fn["functionId"]
-            except ClientError:
-                pass
+            except ClientError as e:
+                self._fail(f"AppSync function '{fn['name']}': {e}")
 
         # 4. Clone Resolvers (Query, Mutation, Subscription)
         logger.info("Cloning AppSync Resolvers...")
-        types = self.source_appsync.list_types(apiId=source_api_id, format="SDL").get("types", [])
+        types = self._list_all(
+            self.source_appsync.list_types, "types", apiId=source_api_id, format="SDL")
         for t in types:
             type_name = t["name"]
-            resolvers = self.source_appsync.list_resolvers(apiId=source_api_id, typeName=type_name).get("resolvers", [])
+            resolvers = self._list_all(
+                self.source_appsync.list_resolvers, "resolvers",
+                apiId=source_api_id, typeName=type_name)
+            if not resolvers:
+                continue
+            try:
+                target_fields = {
+                    r["fieldName"] for r in self._list_all(
+                        self.target_appsync.list_resolvers, "resolvers",
+                        apiId=target_api_id, typeName=type_name)
+                }
+            except ClientError as e:
+                self._fail(f"AppSync type '{type_name}' is missing in the target: {e}")
+                continue
             for res in resolvers:
+                if res["fieldName"] in target_fields:
+                    continue
                 try:
                     res_args = {
                         "apiId": target_api_id,
@@ -323,17 +425,18 @@ class FullRegionReplicator:
                         res_args["requestMappingTemplate"] = res["requestMappingTemplate"]
                     if "responseMappingTemplate" in res:
                         res_args["responseMappingTemplate"] = res["responseMappingTemplate"]
-                    if "kind" in res:
-                        res_args["kind"] = res["kind"]
+                    for field in ("kind", "runtime", "code"):
+                        if field in res:
+                            res_args[field] = res[field]
                     if "pipelineConfig" in res:
                         pconfig = res["pipelineConfig"]
                         new_fns = [func_mapping.get(fid, fid) for fid in pconfig.get("functions", [])]
                         res_args["pipelineConfig"] = {"functions": new_fns}
                     self.target_appsync.create_resolver(**res_args)
-                except ClientError:
-                    pass
+                except ClientError as e:
+                    self._fail(f"AppSync resolver '{type_name}.{res['fieldName']}': {e}")
 
-        logger.info(f"✔ Full AppSync API Replicated: {target_api_id}")
+        logger.info(f"Finished AppSync API: {target_api_id}")
         return target_api_id
 
     # =========================================================================
@@ -341,14 +444,17 @@ class FullRegionReplicator:
     # =========================================================================
     def replicate_base_lambdas(self):
         logger.info(f"=== [5/6] Replicating Base Lambda Functions ===")
-        core_prefixes = ["backendApi-dev", "staffApi-dev", "engageapi-dev", "bhaSession-dev", "webhook-dev"]
         paginator = self.source_lam.get_paginator("list_functions")
         source_functions = []
         for page in paginator.paginate():
             for fn in page.get("Functions", []):
                 name = fn["FunctionName"]
-                if any(p in name for p in core_prefixes):
+                if is_base_function(name, BASE_ENV):
                     source_functions.append(fn)
+
+        missing = BASE_FUNCTIONS - {fn["FunctionName"] for fn in source_functions}
+        if missing:
+            self._fail(f"Base Lambdas missing in {self.source_region}: {sorted(missing)}")
 
         with tempfile.TemporaryDirectory() as tmpdir:
             for fn in source_functions:
@@ -357,7 +463,7 @@ class FullRegionReplicator:
                     self.target_lam.get_function(FunctionName=fn_name)
                     logger.info(f"Lambda '{fn_name}' exists in target. Skipping.")
                     continue
-                except ClientError:
+                except self.target_lam.exceptions.ResourceNotFoundException:
                     pass
 
                 logger.info(f"Cloning Lambda '{fn_name}'...")
@@ -378,7 +484,10 @@ class FullRegionReplicator:
                     "Code": {"ZipFile": zip_bytes},
                     "Timeout": cfg.get("Timeout", 30),
                     "MemorySize": cfg.get("MemorySize", 128),
+                    "Architectures": cfg.get("Architectures", ["x86_64"]),
                 }
+                if cfg.get("Layers"):
+                    logger.warning(f"'{fn_name}' uses layers. Layers are regional and are not copied.")
                 if "Environment" in cfg:
                     # Update REGION in Lambda environment variables to target_region
                     env_vars = dict(cfg["Environment"].get("Variables", {}))
@@ -388,8 +497,11 @@ class FullRegionReplicator:
                         env_vars["REGION"] = self.target_region
                     create_args["Environment"] = {"Variables": env_vars}
 
-                self.target_lam.create_function(**create_args)
-                logger.info(f"✔ Created Lambda '{fn_name}' in {self.target_region}")
+                try:
+                    self.target_lam.create_function(**create_args)
+                    logger.info(f"✔ Created Lambda '{fn_name}' in {self.target_region}")
+                except ClientError as e:
+                    self._fail(f"Could not create Lambda '{fn_name}': {e}")
 
     # =========================================================================
     # 6. REST API GATEWAY CLONING (OpenAPI/Swagger Export & Import)
@@ -437,27 +549,38 @@ class FullRegionReplicator:
                 self.target_apigw.create_deployment(restApiId=new_id, stageName=stage_name)
                 logger.info(f"✔ Deployed REST API '{name}' (ID: {new_id})")
             except Exception as e:
-                logger.warning(f"Could not replicate REST API '{name}': {e}")
+                self._fail(f"Could not replicate REST API '{name}': {e}")
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description="Full Cross-Region Replicator")
     parser.add_argument("--source", default="eu-central-1", help="Source Region")
     parser.add_argument("--target", default="eu-west-1", help="Target Region")
+    parser.add_argument("--base-org", action="append", default=[],
+                        help="Organization ID whose rows are approved base data (repeatable)")
+    parser.add_argument("--only", choices=["lambdas"], help="Replicate only this resource type")
     args = parser.parse_args()
+    if args.source == args.target:
+        parser.error("--source and --target must be different regions")
 
-    replicator = FullRegionReplicator(source_region=args.source, target_region=args.target)
-    replicator.replicate_dynamodb_tables()
-    replicator.copy_reference_table_data()
-    pool_id, client_id, id_pool_id = replicator.replicate_cognito()
-    replicator.replicate_appsync_complete(user_pool_id=pool_id)
+    replicator = FullRegionReplicator(args.source, args.target, set(args.base_org))
+    if args.only != "lambdas":
+        replicator.replicate_dynamodb_tables()
+        replicator.copy_reference_table_data()
+        pool_id, _, _ = replicator.replicate_cognito()
+        replicator.replicate_appsync_complete(user_pool_id=pool_id)
     replicator.replicate_base_lambdas()
-    replicator.replicate_rest_apis()
+    if args.only != "lambdas":
+        replicator.replicate_rest_apis()
 
-    logger.info("==================================================================")
-    logger.info(" FULL-STACK PARITY COMPLETE: ALL RESOURCES REPLICATED TO IRELAND! ")
-    logger.info("==================================================================")
+    if replicator.failures:
+        logger.error(f"Replication to {args.target} is INCOMPLETE: {len(replicator.failures)} failure(s)")
+        for failure in replicator.failures:
+            logger.error(f"  - {failure}")
+        return 1
+    logger.info(f"Replication to {args.target} complete.")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

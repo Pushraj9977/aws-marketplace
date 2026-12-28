@@ -11,6 +11,11 @@
 # Examples:
 #   AWS_PROFILE=accountA ./scripts/bootstrap_region.sh eu-west-1 catalyst-cloning-platform-ireland
 #   AWS_PROFILE=accountA ./scripts/bootstrap_region.sh us-east-1 ACTTest-us-east-1
+#
+# Optional environment variables:
+#   TEST_TOKEN_SECRET  16-64 letters/digits. Enables test-<secret>-<run id> signups on
+#                      this stack. Redeploy without it to turn them off again.
+#   BASE_ORG_IDS       Space-separated organization IDs whose rows are approved base data.
 # =============================================================================
 set -euo pipefail
 
@@ -21,7 +26,9 @@ SES_FROM_EMAIL="${SES_FROM_EMAIL:-act1@alliancecaretech.com}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-ASSESS_BUILD_DIR="$(cd "$REPO_ROOT/../Catalyst-HealthyAging-Assess-test/build" && pwd)"
+# May not exist on this machine. Step 3 then copies the bundle from the source region.
+ASSESS_BUILD_DIR="$REPO_ROOT/../Catalyst-HealthyAging-Assess-test/build"
+TEST_TOKEN_SECRET="${TEST_TOKEN_SECRET:-disabled}"
 
 ACCOUNT_ID=$(aws sts get-caller-identity --query "Account" --output text)
 echo "============================================================"
@@ -86,7 +93,10 @@ if [ -d "$ASSESS_BUILD_DIR" ] && [ -f "$ASSESS_BUILD_DIR/index.html" ]; then
     --cache-control "no-cache,no-store,must-revalidate" \
     --content-type "text/html"
   echo "  OK: Synced local Assess build/ to s3://$BASE_BUCKET/."
+elif [ "$TARGET_REGION" = "$SOURCE_REGION" ]; then
+  echo "  [WARN] No local Assess build/ found. Keeping the existing base assets."
 else
+  echo "  No local Assess build/ found. Copying base assets from $SOURCE_REGION..."
   aws s3 sync "s3://catalyst-assess-base-assets-${SOURCE_REGION}/" "s3://$BASE_BUCKET/" \
     --source-region "$SOURCE_REGION" --region "$TARGET_REGION"
 fi
@@ -160,16 +170,28 @@ echo "  OK: Media CDN URL = $CDN_URL"
 
 # 5. Replicate base tables, Lambdas, Secrets, and IAM role if TARGET_REGION is new
 echo "[5/8] Ensuring base DynamoDB tables, Lambdas, Secrets & IAM in $TARGET_REGION..."
-if ! aws dynamodb describe-table --table-name "CatEncounter_Users_Table" --region "$TARGET_REGION" >/dev/null 2>&1; then
-  echo "  New region detected — running replicate_all_resources.py..."
-  python3 "$SCRIPT_DIR/replicate_all_resources.py" --source "$SOURCE_REGION" --target "$TARGET_REGION"
+if [ "$TARGET_REGION" != "$SOURCE_REGION" ]; then
+  # The marker makes a rerun resume full replication if an earlier run failed part way.
+  REPL_PARAM="/catalyst/replication-status"
+  REPL_STATUS=$(aws ssm get-parameter --name "$REPL_PARAM" --region "$TARGET_REGION" --query "Parameter.Value" --output text 2>/dev/null || echo "")
+  if [ "$REPL_STATUS" = "in-progress" ] || \
+     ! aws dynamodb describe-table --table-name "CatEncounter_Users_Table" --region "$TARGET_REGION" >/dev/null 2>&1; then
+    echo "  New or incomplete region: running full replication..."
+    aws ssm put-parameter --name "$REPL_PARAM" --value "in-progress" --type String --overwrite --region "$TARGET_REGION" >/dev/null
+    REPL_ARGS=(--source "$SOURCE_REGION" --target "$TARGET_REGION")
+    for ORG in ${BASE_ORG_IDS:-}; do
+      REPL_ARGS+=(--base-org "$ORG")
+    done
+    python3 "$SCRIPT_DIR/replicate_all_resources.py" "${REPL_ARGS[@]}"
+    aws ssm put-parameter --name "$REPL_PARAM" --value "complete" --type String --overwrite --region "$TARGET_REGION" >/dev/null
+  else
+    echo "  Existing region: adding any missing base Lambdas..."
+    python3 "$SCRIPT_DIR/replicate_all_resources.py" --source "$SOURCE_REGION" --target "$TARGET_REGION" --only lambdas
+  fi
 fi
 
-# Ensure replicated AppSync API has amplify:environment-name=dev tag so AppSyncProvisioner finds it
-APPSYNC_ARN=$(aws appsync list-graphql-apis --region "$TARGET_REGION" --query "graphqlApis[0].arn" --output text 2>/dev/null || echo "")
-if [ -n "$APPSYNC_ARN" ] && [ "$APPSYNC_ARN" != "None" ]; then
-  aws appsync tag-resource --resource-arn "$APPSYNC_ARN" --tags '{"amplify:environment-name":"dev"}' --region "$TARGET_REGION" >/dev/null 2>&1 || true
-fi
+# Ensure the base AppSync API is tagged. Stops if it is missing or ambiguous.
+python3 "$SCRIPT_DIR/tag_base_appsync_api.py" --source "$SOURCE_REGION" --target "$TARGET_REGION"
 
 # Ensure cloning-platform/github-token exists in TARGET_REGION
 if ! aws secretsmanager describe-secret --secret-id "cloning-platform/github-token" --region "$TARGET_REGION" >/dev/null 2>&1; then
@@ -307,7 +329,8 @@ if [ -z "$AMPLIFY_APP_ID" ] || [ "$AMPLIFY_APP_ID" = "None" ]; then
       --query "app.appId" --output text)
     echo "  OK: Created Amplify App $AMPLIFY_APP_ID in $TARGET_REGION."
   else
-    echo "  [WARN] Could not create Amplify App: cloning-platform/github-token missing."
+    echo "  [ERROR] Could not create Amplify App: cloning-platform/github-token missing."
+    exit 1
   fi
 fi
 echo "  Amplify App ID in $TARGET_REGION: $AMPLIFY_APP_ID"
@@ -316,11 +339,17 @@ echo "  Amplify App ID in $TARGET_REGION: $AMPLIFY_APP_ID"
 echo "[8/8] Deploying SAM stack '$STACK_NAME' in $TARGET_REGION..."
 if ! aws dynamodb describe-table --table-name "MarketplaceSubscribers" --region "$TARGET_REGION" >/dev/null 2>&1; then
   aws dynamodb create-table --table-name "MarketplaceSubscribers" --region "$TARGET_REGION" \
-    --attribute-definitions AttributeName=registration_token,AttributeType=S \
-    --key-schema AttributeName=registration_token,KeyType=HASH \
+    --attribute-definitions AttributeName=regToken,AttributeType=S \
+    --key-schema AttributeName=regToken,KeyType=HASH \
     --billing-mode PAY_PER_REQUEST \
     --stream-specification StreamEnabled=true,StreamViewType=NEW_AND_OLD_IMAGES >/dev/null
   aws dynamodb wait table-exists --table-name "MarketplaceSubscribers" --region "$TARGET_REGION"
+fi
+SUB_KEY=$(aws dynamodb describe-table --table-name "MarketplaceSubscribers" --region "$TARGET_REGION" --query "Table.KeySchema[?KeyType=='HASH'].AttributeName | [0]" --output text)
+if [ "$SUB_KEY" != "regToken" ]; then
+  echo "  [ERROR] MarketplaceSubscribers in $TARGET_REGION has key '$SUB_KEY', but the code writes 'regToken'."
+  echo "          Signups cannot be saved. Check the table for data, then recreate it with the right key."
+  exit 1
 fi
 STREAM_ARN=$(aws dynamodb describe-table --table-name "MarketplaceSubscribers" --region "$TARGET_REGION" --query "Table.LatestStreamArn" --output text 2>/dev/null || echo "")
 if [ -z "$STREAM_ARN" ] || [ "$STREAM_ARN" = "None" ]; then
@@ -353,7 +382,9 @@ sam deploy \
   --capabilities CAPABILITY_IAM \
   --no-confirm-changeset \
   --no-fail-on-empty-changeset \
-  --parameter-overrides "SubscriberTableStreamArn=\"${STREAM_ARN}\"" "AmplifyAppId=\"${AMPLIFY_APP_ID}\"" "SesFromEmail=\"${SES_FROM_EMAIL}\""
+  --parameter-overrides "SubscriberTableStreamArn=\"${STREAM_ARN}\"" \
+    "AmplifyAppId=\"${AMPLIFY_APP_ID}\"" "TestTokenSecret=\"${TEST_TOKEN_SECRET}\"" \
+    "SesFromEmail=\"${SES_FROM_EMAIL}\""
 
 echo "============================================================"
 echo " Bootstrap & Deploy Complete for $TARGET_REGION ($STACK_NAME)"

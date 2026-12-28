@@ -45,17 +45,17 @@ else
   REGIONS=("${TARGET_6_REGIONS[@]}")
 fi
 
-declare -A STACK_MAP=(
-  ["eu-central-1"]="ACTTest"
-  ["eu-west-1"]="catalyst-cloning-platform-ireland"
-  ["us-west-2"]="ACTTest-us-west-2"
-  ["us-east-1"]="ACTTest-us-east-1"
-  ["ap-southeast-1"]="ACTTest-ap-southeast-1"
-  ["ap-southeast-2"]="ACTTest-ap-southeast-2"
-)
+# A function, not "declare -A": macOS ships bash 3.2, which has no associative arrays.
+stack_name() {
+  case "$1" in
+    eu-central-1) echo "ACTTest" ;;
+    eu-west-1)    echo "catalyst-cloning-platform-ireland" ;;
+    *)            echo "ACTTest-$1" ;;
+  esac
+}
 
 for REGION in "${REGIONS[@]}"; do
-  STACK_NAME="${STACK_MAP[$REGION]:-ACTTest-${REGION}}"
+  STACK_NAME="$(stack_name "$REGION")"
   echo ""
   echo ">>> Processing region: $REGION (stack: $STACK_NAME) <<<"
   "$SCRIPT_DIR/bootstrap_region.sh" "$REGION" "$STACK_NAME" "eu-central-1"
@@ -65,11 +65,16 @@ echo ""
 echo "============================================================"
 echo " Marketplace Register Endpoints Summary"
 echo "============================================================"
+ENDPOINTS=()
 for REGION in "${REGIONS[@]}"; do
-  STACK_NAME="${STACK_MAP[$REGION]:-ACTTest-${REGION}}"
+  STACK_NAME="$(stack_name "$REGION")"
   EP=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" \
     --query "Stacks[0].Outputs[?OutputKey=='MarketplaceRegisterEndpoint'].OutputValue | [0]" \
     --output text 2>/dev/null || echo "N/A")
   echo "  $REGION ($STACK_NAME): $EP"
+  case "$EP" in https://*) ENDPOINTS+=("$REGION=$EP") ;; esac
 done
+if [ "${#ENDPOINTS[@]}" -gt 0 ]; then
+  python3 "$SCRIPT_DIR/update_landing_regions.py" "${ENDPOINTS[@]}"
+fi
 echo "============================================================"

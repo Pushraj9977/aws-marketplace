@@ -20,14 +20,12 @@ const getUrlParameter = (name) => {
   const results = regex.exec(location.search);
   return results === null ? '' : decodeURIComponent(results[1].replace(/\+/g, ' '));
 };
-const REGION_ENDPOINTS = {
-  'eu-central-1': 'https://penuu7szkh.execute-api.eu-central-1.amazonaws.com/Prod/marketplace/register/',
-  'eu-west-1': 'https://n1ov1cldi8.execute-api.eu-west-1.amazonaws.com/Prod/marketplace/register/',
-  'us-west-2': 'https://3kxu6equza.execute-api.us-west-2.amazonaws.com/Prod/marketplace/register/',
-  'us-east-1': 'https://prfia7asy5.execute-api.us-east-1.amazonaws.com/Prod/marketplace/register/',
-  'ap-southeast-1': 'https://aisbincbaa.execute-api.ap-southeast-1.amazonaws.com/Prod/marketplace/register/',
-  'ap-southeast-2': 'https://7r8v7kopje.execute-api.ap-southeast-2.amazonaws.com/Prod/marketplace/register/',
-};
+// Defined in regions.js, which scripts/deploy_all_regions.sh keeps up to date.
+const enabledRegions = window.CATALYST_REGIONS.filter((region) => region.enabled);
+const regionSelect = document.getElementById('awsRegion');
+enabledRegions.forEach((region) => {
+  regionSelect.add(new Option(`${region.id} (${region.label})`, region.id));
+});
 const handleFormSubmit = (event) => {
   event.preventDefault();
   const regToken = getUrlParameter('x-amzn-marketplace-token');
@@ -38,11 +36,16 @@ const handleFormSubmit = (event) => {
     const data = formToJSON(form.elements);
     // API Gateway expects "marketplace_token" instead of "regToken"
     data.marketplace_token = regToken;
-    data.target_region = data.awsRegion || 'eu-central-1';
+    data.target_region = data.awsRegion;
 
-    const lambdaUrl = REGION_ENDPOINTS[data.target_region] || REGION_ENDPOINTS['eu-central-1'];
-    
-    fetch(lambdaUrl, {
+    // Never fall back to another region: the customer chose where their data resides.
+    const region = enabledRegions.find((r) => r.id === data.target_region);
+    if (!region) {
+      showAlert('danger', 'The selected AWS region is not available. Please choose another region.');
+      return;
+    }
+
+    fetch(region.url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'

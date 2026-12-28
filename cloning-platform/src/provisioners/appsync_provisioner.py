@@ -2,6 +2,7 @@ import time
 from typing import Any
 
 from .base import BaseProvisioner
+from ..common.base_resources import select_base_api
 from ..common.constants import ResourceType
 from ..common.models import EnvironmentModel, ResourceRecord
 
@@ -108,16 +109,8 @@ class AppSyncProvisioner(BaseProvisioner):
 
     def _find_source_api(self, client: Any, source_env_name: str) -> str | None:
         """Find the AppSync API associated with the source environment."""
-        apis = self._list_all_apis(client)
-        for api in apis:
-            # Check tags first
-            tags = api.get("tags", {})
-            if tags.get("amplify:environment-name") == source_env_name:
-                return api["apiId"]
-            # Fallback to name check
-            if source_env_name in api.get("name", ""):
-                return api["apiId"]
-        return None
+        api = select_base_api(self._list_all_apis(client), source_env_name)
+        return api["apiId"] if api else None
 
     def _find_api_by_name(self, client: Any, name: str) -> str | None:
         apis = self._list_all_apis(client)

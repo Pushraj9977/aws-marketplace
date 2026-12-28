@@ -13,8 +13,14 @@ Parameters:
     Default: "act1@alliancecaretech.com"
   AmplifyAppId:
     Type: String
-    Description: Regional Catalyst-HealthyAging Amplify app ID (empty = config default)
-    Default: ""
+    Description: ID of the Catalyst-HealthyAging Amplify app in this region (app IDs are regional)
+    AllowedPattern: "^d[a-z0-9]+$"
+  TestTokenSecret:
+    Type: String
+    Description: Enables simulated signups with test-<secret>-<run id> tokens. Leave as "disabled" in normal use.
+    NoEcho: true
+    Default: "disabled"
+    AllowedPattern: "^(disabled|[A-Za-z0-9]{16,64})$"
 
 Globals:
   Function:
@@ -184,6 +190,7 @@ Resources:
       Handler: src.handlers.marketplace_landing.resolve_handler
       Environment:
         Variables:
+          TEST_TOKEN_SECRET: !Ref TestTokenSecret
           SELLER_ROLE_ARN: "arn:aws:iam::613205425102:role/215116348101_access"
       Policies:
         - Statement:
@@ -218,6 +225,7 @@ Resources:
         Variables:
           STATE_MACHINE_ARN: !Ref CloningStateMachine
           SELLER_ROLE_ARN: "arn:aws:iam::613205425102:role/215116348101_access"
+          TEST_TOKEN_SECRET: !Ref TestTokenSecret
       Policies:
         - Statement:
             Effect: Allow

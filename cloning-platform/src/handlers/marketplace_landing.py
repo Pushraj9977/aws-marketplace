@@ -3,7 +3,10 @@ marketplace_landing.py — Backend endpoints for the AWS Marketplace SaaS landin
 """
 from __future__ import annotations
 
+import hmac
 import json
+import os
+import re
 from typing import Any
 
 import boto3
@@ -109,12 +112,25 @@ def _extract_marketplace_token(event: dict[str, Any], payload: dict[str, Any] | 
     )
 
 
+def _test_run_id(token: str) -> str | None:
+    """
+    Return the run ID if token is "test-<secret>-<run id>" with this stack's secret.
+
+    Off unless TEST_TOKEN_SECRET holds at least 16 characters.
+    """
+    secret = os.environ.get("TEST_TOKEN_SECRET", "")
+    match = re.fullmatch(r"test-([A-Za-z0-9]+)-([A-Za-z0-9]{1,32})", token)
+    if len(secret) < 16 or not match:
+        return None
+    return match.group(2) if hmac.compare_digest(match.group(1), secret) else None
+
+
 def _resolve_customer(token: str) -> dict[str, str]:
-    import os
-    # Bypass real AWS Marketplace resolution for simulation testing
-    if token.startswith("test-"):
+    # Simulated signup. The run ID, not the secret, is stored as the customer identifier.
+    run_id = _test_run_id(token)
+    if run_id:
         return {
-            "customer_identifier": token,
+            "customer_identifier": f"test-{run_id}",
             "product_code": "test-product-code",
             "customer_aws_account_id": "000000000000",
         }

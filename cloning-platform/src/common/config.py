@@ -83,7 +83,19 @@ class Config:
 
     @property
     def amplify_app_id(self) -> str:
-        return os.environ.get("AMPLIFY_APP_ID") or self.get("amplify.app_id", "d246slprgvqfid")
+        """
+        Amplify app for this region. App IDs are regional, so the YAML value is only
+        used when the YAML describes the region we are running in.
+        """
+        app_id = os.environ.get("AMPLIFY_APP_ID", "").strip()
+        if not app_id and self.get("aws.region") == self.region:
+            app_id = self.get("amplify.app_id", "")
+        if not app_id:
+            raise ConfigurationError(
+                f"AMPLIFY_APP_ID is not set for region {self.region}. "
+                "Redeploy with scripts/bootstrap_region.sh."
+            )
+        return app_id
 
     @property
     def source_env_name(self) -> str:

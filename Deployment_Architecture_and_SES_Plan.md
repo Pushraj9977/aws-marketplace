@@ -6,7 +6,7 @@ This document outlines the current state of the automated multi-tenant provision
 
 ## 1. Current Architecture (Fully Automated Provisioning)
 
-The multi-tenant cloning pipeline currently operates as a fully automated AWS Step Functions state machine. When a customer registers via the SaaS Landing Page (with a valid Marketplace token or a `test-` bypass token), the following happens without any manual intervention:
+The multi-tenant cloning pipeline currently operates as a fully automated AWS Step Functions state machine. When a customer registers via the SaaS Landing Page (with a valid Marketplace token or a `test-<secret>-<run id>` token on a stack deployed with `TEST_TOKEN_SECRET`), the following happens without any manual intervention:
 
 1. **DynamoDB, Cognito, & Secrets:** The pipeline spins up isolated DynamoDB tables, a dedicated Cognito User Pool, and generates unique API keys in Secrets Manager.
 2. **AppSync & APIs:** The GraphQL and REST API endpoints are cloned and wired up to the tenant's new isolated database.

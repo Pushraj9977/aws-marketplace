@@ -10,6 +10,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
+from ..common.base_resources import clone_function_name, is_base_function
 from ..common.constants import ResourceType
 from ..common.exceptions import SourceResourceNotFoundError
 from ..common.models import EnvironmentModel, ResourceRecord
@@ -39,7 +40,9 @@ class LambdaProvisioner(BaseProvisioner):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             for source_name in source_functions:
-                target_name = source_name.replace(env.source_env_name, env.target_env_name)
+                target_name = clone_function_name(
+                    source_name, env.source_env_name, env.target_env_name
+                )
 
                 # Idempotency
                 if self._function_exists(lam, target_name):
@@ -75,7 +78,7 @@ class LambdaProvisioner(BaseProvisioner):
         paginator = lam.get_paginator("list_functions")  # type: ignore[attr-defined]
         for page in paginator.paginate():
             for fn in page.get("Functions", []):
-                if source_env in fn["FunctionName"]:
+                if is_base_function(fn["FunctionName"], source_env):
                     names.append(fn["FunctionName"])
         return names
 

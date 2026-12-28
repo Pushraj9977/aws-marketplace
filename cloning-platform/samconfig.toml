@@ -8,7 +8,7 @@ s3_prefix = "ACTTest"
 region = "eu-central-1"
 confirm_changeset = false
 capabilities = "CAPABILITY_IAM"
-parameter_overrides = "SubscriberTableStreamArn=\"arn:aws:dynamodb:eu-central-1:215116348101:table/MarketplaceSubscribers/stream/2026-09-17T12:07:23.318\""
+parameter_overrides = "SubscriberTableStreamArn=\"arn:aws:dynamodb:eu-central-1:215116348101:table/MarketplaceSubscribers/stream/2026-09-17T12:07:23.318\" AmplifyAppId=\"d246slprgvqfid\""
 image_repositories = []
 
 [default.global.parameters]
@@ -22,6 +22,7 @@ s3_prefix = "ACTTest-Ireland"
 region = "eu-west-1"
 confirm_changeset = false
 capabilities = "CAPABILITY_IAM"
+parameter_overrides = "AmplifyAppId=\"dwblve5k042mx\""
 image_repositories = []
 
 [ireland.global.parameters]
